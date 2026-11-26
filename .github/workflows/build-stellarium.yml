@@ -1,0 +1,58 @@
+name: Build COSMIRA Stellarium engine
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Official Stellarium Web Engine git ref (branch, tag or commit)'
+        required: true
+        default: master
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Fetch official source
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -eu
+          git clone --recursive https://github.com/Stellarium/stellarium-web-engine.git upstream
+          cd upstream
+          case "$UPSTREAM_REF" in -*) exit 2;; esac
+          git checkout --detach "$UPSTREAM_REF"
+          git submodule update --init --recursive
+          git rev-parse HEAD
+      - name: Build official compiler image
+        working-directory: upstream/apps/web-frontend
+        run: docker build -f Dockerfile.jsbuild -t cosmira-swe-build .
+      - name: Compile non-ES6 JavaScript and WebAssembly
+        run: |
+          docker run --rm -v "$PWD/upstream:/app" -w /app cosmira-swe-build /bin/bash -c 'source /emsdk/emsdk_env.sh && make js'
+      - name: Validate and package engine files
+        run: |
+          set -eu
+          mkdir -p output/engine
+          cp upstream/build/stellarium-web-engine.js upstream/build/stellarium-web-engine.wasm output/engine/
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path('output/engine')
+          assert (p/'stellarium-web-engine.wasm').read_bytes()[:4] == b'\x00asm', 'Invalid WASM'
+          assert (p/'stellarium-web-engine.js').stat().st_size > 1000, 'Invalid JS'
+          for f in sorted(p.iterdir()):
+              print(f.name, f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest())
+          PY
+          git -C upstream rev-parse HEAD > output/UPSTREAM_COMMIT.txt
+          cp upstream/LICENSE-AGPL-3.0.txt output/
+          printf '%s\n' 'Engine binaries only. Matching licensed sky datasets are required separately. Retain source and license; see upstream repository for build instructions.' > output/README.txt
+          git -C upstream archive --format=tar.gz -o "$PWD/output/upstream-source.tar.gz" HEAD
+          (cd output && sha256sum engine/* > SHA256SUMS.txt)
+      - name: Downloadable compiled engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmira-stellarium-engine
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
