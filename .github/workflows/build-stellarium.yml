@@ -24,9 +24,22 @@ jobs:
           git checkout --detach "$UPSTREAM_REF"
           git submodule update --init --recursive
           git rev-parse HEAD
-      - name: Build official compiler image
+      - name: Build compiler image (Debian archive fix)
         working-directory: upstream/apps/web-frontend
-        run: docker build -f Dockerfile.jsbuild -t cosmira-swe-build .
+        run: |
+          set -eu
+          cat > Dockerfile.cosmira <<'DOCKERFILE'
+          FROM emscripten/emsdk:1.39.17
+          RUN printf '%s\n' \
+              'deb [check-valid-until=no] http://archive.debian.org/debian buster main' \
+              'deb [check-valid-until=no] http://archive.debian.org/debian-security buster/updates main' \
+              > /etc/apt/sources.list \
+              && apt-get update \
+              && apt-get install -y wget build-essential apt-transport-https scons \
+              && rm -rf /var/lib/apt/lists/*
+          WORKDIR /app
+          DOCKERFILE
+          docker build -f Dockerfile.cosmira -t cosmira-swe-build .
       - name: Compile non-ES6 JavaScript and WebAssembly
         run: |
           docker run --rm -v "$PWD/upstream:/app" -w /app cosmira-swe-build /bin/bash -c 'source /emsdk/emsdk_env.sh && make js'
@@ -46,6 +59,7 @@ jobs:
           PY
           git -C upstream rev-parse HEAD > output/UPSTREAM_COMMIT.txt
           cp upstream/LICENSE-AGPL-3.0.txt output/
+          cp upstream/apps/web-frontend/Dockerfile.cosmira output/Dockerfile.cosmira
           printf '%s\n' 'Engine binaries only. Matching licensed sky datasets are required separately. Retain source and license; see upstream repository for build instructions.' > output/README.txt
           git -C upstream archive --format=tar.gz -o "$PWD/output/upstream-source.tar.gz" HEAD
           (cd output && sha256sum engine/* > SHA256SUMS.txt)
@@ -56,3 +70,4 @@ jobs:
           path: output/
           if-no-files-found: error
           retention-days: 7
+
